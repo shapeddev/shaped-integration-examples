@@ -1,0 +1,61 @@
+name: Shaped Integration Examples - PR Checks
+
+on:
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    # The organization requires a status check with this exact name.
+    name: CI
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+
+      # The JavaScript examples depend on private packages that this public
+      # repository cannot install, so CI checks their syntax and not their types.
+      - name: Check JavaScript and TypeScript syntax
+        run: |
+          git ls-files 'expo-example/*.ts' 'expo-example/*.tsx' 'expo-example/*.js' \
+            'react-native-example/*.ts' 'react-native-example/*.tsx' 'react-native-example/*.js' \
+            | grep -v '\.d\.ts$' > sources.txt
+          [ -s sources.txt ] || { echo "::error::No source file found"; exit 1; }
+          xargs npx --yes esbuild@0.25.12 --loader:.js=jsx --log-level=warning --outdir="$RUNNER_TEMP/syntax" < sources.txt
+          echo "Checked $(wc -l < sources.txt) files"
+
+      - name: Check package and translation JSON files
+        run: |
+          git ls-files '*package.json' '*package-lock.json' '*app.json' '*/locales/*.json' > json.txt
+          while read -r file; do
+            node -e 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))' "$file" \
+              || { echo "::error file=$file::Invalid JSON"; exit 1; }
+          done < json.txt
+          echo "Checked $(wc -l < json.txt) files"
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.35.6'
+          channel: 'stable'
+          cache: true
+
+      - name: Analyze flutter-example
+        working-directory: flutter-example
+        run: |
+          flutter pub get --enforce-lockfile
+          flutter analyze
